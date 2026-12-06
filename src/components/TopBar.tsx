@@ -1,20 +1,39 @@
 import { useState, useRef, useEffect } from 'react';
-import { User, Menu, X, CheckCircle2, RotateCcw, Settings, Sun, Moon } from 'lucide-react';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  User,
+  Menu,
+  X,
+  CheckCircle2,
+  RotateCcw,
+  Settings,
+  Sun,
+  Moon,
+  ChevronDown,
+  LogOut,
+  LogIn,
+  BarChart2,
+} from 'lucide-react';
 import type { Lesson } from '../types/lesson';
 import type { AppSettings, ResolvedTheme, TextSize, ThemePreference } from '../utils/settings';
 import { LANGUAGE_OPTIONS, type SupportedLanguage } from '../utils/lessonTranslation';
 
+export type AppView =
+  | 'lessons'
+  | 'lesson'
+  | 'glossary'
+  | 'sandbox'
+  | 'stuck'
+  | 'cheat-sheet'
+  | 'feedback'
+  | 'translate-admin'
+  | 'debug-progress'
+  | 'finished'
+  | 'auth'
+  | 'account';
+
 interface TopBarProps {
-  currentView:
-    | 'lessons'
-    | 'lesson'
-    | 'glossary'
-    | 'sandbox'
-    | 'stuck'
-    | 'cheat-sheet'
-    | 'feedback'
-    | 'translate-admin'
-    | 'finished';
+  currentView: AppView;
   lessons: Lesson[];
   activeLessonIndex: number;
   completedLessonsCount: number;
@@ -35,6 +54,11 @@ interface TopBarProps {
   quizSolved: boolean;
   lessonCompleted: boolean;
   onResetProgress: () => void;
+  user: FirebaseUser | null;
+  authReady: boolean;
+  onOpenAuth: (mode?: 'signin' | 'signup') => void;
+  onOpenAccount: () => void;
+  onSignOut: () => Promise<void>;
 }
 
 export function TopBar({
@@ -59,12 +83,19 @@ export function TopBar({
   quizSolved,
   lessonCompleted,
   onResetProgress,
+  user,
+  authReady,
+  onOpenAuth,
+  onOpenAccount,
+  onSignOut,
 }: TopBarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [progressOpen, setProgressOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const progressRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const accountRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -75,11 +106,15 @@ export function TopBar({
       if (settingsRef.current && !settingsRef.current.contains(target)) {
         setSettingsOpen(false);
       }
+      if (accountRef.current && !accountRef.current.contains(target)) {
+        setAccountMenuOpen(false);
+      }
     }
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         setProgressOpen(false);
         setSettingsOpen(false);
+        setAccountMenuOpen(false);
       }
     }
     document.addEventListener('mousedown', handleOutsideClick);
@@ -97,10 +132,11 @@ export function TopBar({
     totalCheckpoints,
     completedStepIds.length + (quizSolved ? 1 : 0) + (lessonCompleted ? 1 : 0)
   );
+  const userLabel = user?.displayName?.trim() || user?.email || 'Account';
 
   return (
     <header className="fixed top-0 left-0 right-0 z-50 bg-surface/92 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.04)] border-b border-outline-variant/25">
-      <div className="h-16 max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 flex items-center justify-between gap-4">
+      <div className="h-16 max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 flex items-center justify-between gap-2 sm:gap-4">
         <div className="flex items-center gap-5 lg:gap-8">
           <a
             href="#top"
@@ -187,14 +223,14 @@ export function TopBar({
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => {
               setMobileMenuOpen(false);
               onStartLearning();
             }}
-            className="hidden sm:inline-flex items-center justify-center px-4 lg:px-5 py-2 rounded-lg bg-primary-container text-on-primary text-[14px] lg:text-[15px] leading-[20px] font-medium hover:bg-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex items-center justify-center px-4 py-2 rounded-lg bg-primary-container text-on-primary text-[14px] leading-[20px] font-medium hover:bg-primary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Start learning
           </button>
@@ -206,6 +242,7 @@ export function TopBar({
               onClick={() => {
                 setSettingsOpen((prev) => !prev);
                 setProgressOpen(false);
+                setAccountMenuOpen(false);
               }}
               aria-label="Open display settings"
               aria-expanded={settingsOpen}
@@ -222,7 +259,7 @@ export function TopBar({
               <div
                 role="dialog"
                 aria-label="Display settings"
-                className="absolute right-0 top-11 w-72 rounded-xl bg-surface-container-lowest border border-outline-variant/50 shadow-[0_12px_32px_-4px_rgba(28,25,23,0.12)] p-5 z-50 space-y-4"
+                className="absolute right-0 top-11 w-[min(18rem,calc(100vw-2rem))] rounded-xl bg-surface-container-lowest border border-outline-variant/50 shadow-[0_12px_32px_-4px_rgba(28,25,23,0.12)] p-5 z-50 space-y-4"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
@@ -341,16 +378,21 @@ export function TopBar({
               onClick={() => {
                 setProgressOpen((prev) => !prev);
                 setSettingsOpen(false);
+                setAccountMenuOpen(false);
               }}
               aria-label="Toggle learning progress"
               aria-expanded={progressOpen}
-              className="w-9 h-9 sm:w-8 sm:h-8 rounded-full bg-primary text-on-primary flex items-center justify-center hover:opacity-90 transition-opacity shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              className={`w-9 h-9 sm:w-8 sm:h-8 rounded-full border flex items-center justify-center transition-colors shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                progressOpen
+                  ? 'bg-primary-fixed/40 border-primary/50 text-primary'
+                  : 'bg-surface-container-lowest border-outline-variant/50 text-on-surface-variant hover:text-on-surface hover:border-outline-variant'
+              }`}
             >
-              <User className="w-[17px] h-[17px]" strokeWidth={2} />
+              <BarChart2 className="w-[16px] h-[16px]" strokeWidth={2} />
             </button>
 
             {progressOpen && (
-              <div className="absolute right-0 top-11 w-72 rounded-xl bg-surface-container-lowest border border-outline-variant/50 shadow-[0_12px_32px_-4px_rgba(28,25,23,0.08)] p-5 z-50">
+              <div className="absolute right-0 top-11 w-[min(18rem,calc(100vw-2rem))] rounded-xl bg-surface-container-lowest border border-outline-variant/50 shadow-[0_12px_32px_-4px_rgba(28,25,23,0.08)] p-5 z-50">
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-on-surface-variant">
                     Lesson Progress
@@ -400,6 +442,84 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          {/* Account Menu / Sign in */}
+          {authReady && user ? (
+            <div className="relative" ref={accountRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountMenuOpen((prev) => !prev);
+                  setSettingsOpen(false);
+                  setProgressOpen(false);
+                }}
+                aria-label="Open account menu"
+                aria-expanded={accountMenuOpen}
+                className={`h-9 sm:h-8 px-2.5 sm:px-3 rounded-full border inline-flex items-center gap-1.5 text-xs font-medium transition-colors shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                  accountMenuOpen || currentView === 'account'
+                    ? 'bg-primary text-on-primary border-primary'
+                    : 'bg-surface-container-lowest border-outline-variant/55 text-on-surface hover:border-primary/45'
+                }`}
+              >
+                <User className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline max-w-[130px] truncate">{userLabel}</span>
+                <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Account menu"
+                  className="absolute right-0 top-11 w-[min(15rem,calc(100vw-2rem))] rounded-xl bg-surface-container-lowest border border-outline-variant/50 shadow-[0_12px_32px_-4px_rgba(28,25,23,0.12)] p-2 z-50"
+                >
+                  <div className="px-3 py-2 border-b border-outline-variant/30 mb-1">
+                    <div className="text-xs font-medium text-on-surface truncate">{userLabel}</div>
+                    {user.email && user.displayName && (
+                      <div className="text-[11px] text-on-surface-variant truncate">
+                        {user.email}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onOpenAccount();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-sm text-on-surface hover:bg-surface-container-low flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <User className="w-4 h-4 text-on-surface-variant" />
+                    <span>Account</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setAccountMenuOpen(false);
+                      await onSignOut();
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-sm text-on-surface hover:bg-surface-container-low flex items-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 text-on-surface-variant" />
+                    <span>Sign out</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onOpenAuth('signin');
+              }}
+              className="h-9 sm:h-8 px-2.5 sm:px-3.5 rounded-lg border border-outline-variant/55 bg-surface-container-lowest text-xs sm:text-sm font-medium text-on-surface hover:border-primary/50 hover:text-primary transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5 shrink-0" />
+              <span>Sign in</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -485,7 +605,47 @@ export function TopBar({
           >
             Cheat sheet
           </button>
-          <div className="pt-2">
+
+          <div className="pt-2 border-t border-outline-variant/25 space-y-2">
+            {authReady && user ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAccount();
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-lg text-[15px] text-on-surface hover:bg-surface-container-low/70 flex items-center justify-between cursor-pointer"
+                >
+                  <span>Account</span>
+                  <span className="text-xs text-on-surface-variant truncate max-w-[160px]">
+                    {userLabel}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMobileMenuOpen(false);
+                    await onSignOut();
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-lg text-[15px] text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low/50 cursor-pointer"
+                >
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenAuth('signin');
+                }}
+                className="w-full text-left px-3 py-2.5 rounded-lg text-[15px] font-medium text-primary hover:bg-surface-container-low/60 cursor-pointer"
+              >
+                Sign in / Create account
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {

@@ -6,6 +6,7 @@ import {
   type AskResult,
 } from '../data/instantAnswers';
 import { useAskContext } from '../context/AskContext';
+import { safeLocalStorageGet, safeLocalStorageSet } from '../utils/safeStorage';
 
 const STARTER_TERMS = ['README', 'pull request', 'fork', 'merge'];
 const ASK_CACHE_STORAGE_KEY = 'gitstart-ask-cache-v1';
@@ -18,7 +19,7 @@ function readCachedAnswer(key: string): AskResult | null {
   if (inMemory) return inMemory;
 
   try {
-    const raw = localStorage.getItem(ASK_CACHE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(ASK_CACHE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, AskResult>;
     const hit = parsed[key];
@@ -35,14 +36,14 @@ function readCachedAnswer(key: string): AskResult | null {
 function writeCachedAnswer(key: string, value: AskResult) {
   memoryCache.set(key, value);
   try {
-    const raw = localStorage.getItem(ASK_CACHE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(ASK_CACHE_STORAGE_KEY);
     const existing = raw ? (JSON.parse(raw) as Record<string, AskResult>) : {};
     const keys = Object.keys(existing);
     if (keys.length >= MAX_CLIENT_CACHE && !existing[key]) {
       delete existing[keys[0]];
     }
     existing[key] = value;
-    localStorage.setItem(ASK_CACHE_STORAGE_KEY, JSON.stringify(existing));
+    safeLocalStorageSet(ASK_CACHE_STORAGE_KEY, JSON.stringify(existing), { trackFailure: false });
   } catch {
     // Ignore storage write errors
   }

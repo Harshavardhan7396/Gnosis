@@ -1,4 +1,6 @@
 import type { Lesson, QuizData } from '../types/lesson';
+import { migrateLessonId } from './progressStorage';
+import { safeLocalStorageGet, safeLocalStorageSet } from './safeStorage';
 
 export interface LessonReviewSchedule {
   lessonId: string;
@@ -11,20 +13,22 @@ export interface LessonReviewSchedule {
 
 export type SpacedReviewMap = Record<string, LessonReviewSchedule>;
 
-const SPACED_REVIEW_STORAGE_KEY = 'gitstart-spaced-review-v1';
+export const SPACED_REVIEW_STORAGE_KEY = 'gitstart-spaced-review-v1';
 export const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 export function getSpacedReviewMap(): SpacedReviewMap {
   try {
-    const raw = localStorage.getItem(SPACED_REVIEW_STORAGE_KEY);
+    const raw = safeLocalStorageGet(SPACED_REVIEW_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Partial<LessonReviewSchedule>>;
     if (!parsed || typeof parsed !== 'object') return {};
 
     const clean: SpacedReviewMap = {};
-    for (const [lessonId, entry] of Object.entries(parsed)) {
+    for (const [rawLessonId, entry] of Object.entries(parsed)) {
       if (!entry || typeof entry !== 'object') continue;
       if (typeof entry.nextReviewAt !== 'number') continue;
+      const lessonId = migrateLessonId(rawLessonId);
+      if (clean[lessonId]) continue;
       clean[lessonId] = {
         lessonId,
         completedAt: typeof entry.completedAt === 'number' ? entry.completedAt : Date.now(),
@@ -40,12 +44,16 @@ export function getSpacedReviewMap(): SpacedReviewMap {
   }
 }
 
-function writeSpacedReviewMap(map: SpacedReviewMap) {
+export function saveSpacedReviewMap(map: SpacedReviewMap) {
   try {
-    localStorage.setItem(SPACED_REVIEW_STORAGE_KEY, JSON.stringify(map));
+    safeLocalStorageSet(SPACED_REVIEW_STORAGE_KEY, JSON.stringify(map), { trackFailure: false });
   } catch {
     // Ignore storage write errors
   }
+}
+
+function writeSpacedReviewMap(map: SpacedReviewMap) {
+  saveSpacedReviewMap(map);
 }
 
 export function scheduleLessonCompletionReview(lessonId: string, now = Date.now()): SpacedReviewMap {

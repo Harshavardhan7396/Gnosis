@@ -3,10 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { CheckCircle2, Info, LogIn, X } from 'lucide-react';
 import { lessons as rawLessons, roadmapLevels as rawRoadmapLevels } from './data/lessons.js';
 import type { Lesson, ProgressStep, RoadmapLevel } from './types/lesson';
-import { TopBar } from './components/TopBar';
+import { auth, db, OperationType, handleFirestoreError } from './firebase';
+import { TopBar, type AppView } from './components/TopBar';
 import { StickyStepTracker } from './components/StickyStepTracker';
 import { LessonsPage } from './components/LessonsPage';
 import { GlossaryPage } from './components/GlossaryPage';
@@ -15,7 +19,10 @@ import { WhereAmIStuckPage } from './components/WhereAmIStuckPage';
 import { CheatSheetPage } from './components/CheatSheetPage';
 import { FeedbackDashboardPage } from './components/FeedbackDashboardPage';
 import { TranslateAdminPage } from './components/TranslateAdminPage';
+import { DebugProgressPage } from './components/DebugProgressPage';
 import { FinishScreenPage } from './components/FinishScreenPage';
+import { AuthPage } from './components/AuthPage';
+import { AccountPage } from './components/AccountPage';
 import { HeroSection } from './components/HeroSection';
 import { ProgressRow } from './components/ProgressRow';
 import { ConceptLessonSections } from './components/ConceptLessonSections';
@@ -35,7 +42,12 @@ import {
   LessonTranslationProvider,
   useLessonTranslationSession,
 } from './context/LessonTranslationContext';
-import { getStreakState, recordActivityToday, type StreakState } from './utils/streak';
+import {
+  getStreakState,
+  recordActivityToday,
+  computeStreakState,
+  type StreakState,
+} from './utils/streak';
 import {
   getDueReviewLessons,
   recordReviewOutcome,
@@ -45,6 +57,7 @@ import {
   syncCompletedLessonsReview,
   type SpacedReviewMap,
 } from './utils/spacedReview';
+import { FEEDBACK_UPDATED_EVENT } from './utils/feedback';
 import { LanguageBar } from './components/LanguageBar';
 import {
   applySettingsToDocument,
@@ -66,27 +79,40 @@ import {
   getLevelUnlockMap,
   isLessonUnlocked,
 } from './utils/lessonUnlock';
+import {
+  EMPTY_LESSON_PROGRESS,
+  LEGACY_PROGRESS_PREFIX,
+  computeQuizStats,
+  loadAllLessonProgress,
+  saveAllLessonProgress,
+  saveLastLessonId,
+  type SavedLessonProgress,
+} from './utils/progressStorage';
+import {
+  isStorageBlocked,
+  probeStorageWritable,
+  safeLocalStorageRemove,
+  subscribeStorageBlocked,
+} from './utils/safeStorage';
+import {
+  buildUserCloudDocument,
+  clearLocalUserSessionData,
+  fetchUserCloudDocument,
+  getCloudDocumentSignature,
+  getLastSyncedUid,
+  hasGuestProgressToMerge,
+  isOfflineOrUnavailableError,
+  mergeCloudDocuments,
+  normalizeRemoteCloudDocument,
+  persistCloudDocumentLocally,
+  readCurrentLocalStorageSnapshot,
+  setLastSyncedUid,
+  writeUserCloudDocument,
+  type UserCloudDocument,
+} from './utils/cloudSync';
 
 const lessons = rawLessons as Lesson[];
 const roadmapLevels = rawRoadmapLevels as RoadmapLevel[];
-const STORAGE_KEY = 'gitstart-progress-v1';
-const LAST_LESSON_STORAGE_KEY = 'gitstart-last-lesson-v1';
-
-interface SavedProgress {
-  completedStepIds: string[];
-  selectedAnswers: Record<string, string>;
-  quizScore: number;
-  quizTotal: number;
-  lessonCompleted: boolean;
-}
-
-const EMPTY_PROGRESS: SavedProgress = {
-  completedStepIds: [],
-  selectedAnswers: {},
-  quizScore: 0,
-  quizTotal: 0,
-  lessonCompleted: false,
-};
 
 const TUTORIAL_SCROLL_STEP_MAP: Array<{ elementId: string; progressStepId: string }> = [
   { elementId: 'hero-overview', progressStepId: 'open-repo' },
@@ -105,66 +131,6 @@ const CONCEPT_SCROLL_STEP_MAP: Array<{ elementId: string; progressStepId: string
   { elementId: 'concept-where', progressStepId: 'where' },
   { elementId: 'quick-check', progressStepId: 'verify' },
 ];
-
-function computeQuizStats(
-  lesson: Lesson,
-  selectedAnswers: Record<string, string>
-): { quizScore: number; quizTotal: number } {
-  const questionList =
-    lesson.quizzes && lesson.quizzes.length > 0
-      ? lesson.quizzes
-      : lesson.quiz
-        ? [lesson.quiz]
-        : [];
-  if (questionList.length === 0) {
-    return { quizScore: 0, quizTotal: 0 };
-  }
-  const quizScore = questionList.reduce((acc, q, idx) => {
-    const key = q.id ?? `q-${idx}`;
-    const chosenId = selectedAnswers[key];
-    const isCorrect = q.options.some((opt) => opt.id === chosenId && opt.isCorrect);
-    return acc + (isCorrect ? 1 : 0);
-  }, 0);
-  return { quizScore, quizTotal: questionList.length };
-}
-
-function readAllLessonProgress(): Record<string, SavedProgress> {
-  const map: Record<string, SavedProgress> = {};
-  for (const lesson of lessons) {
-    try {
-      const raw = localStorage.getItem(`${STORAGE_KEY}:${lesson.id}`);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<SavedProgress> & {
-          selectedOptionId?: string | null;
-        };
-        const migratedAnswers: Record<string, string> = parsed.selectedAnswers
-          ? { ...parsed.selectedAnswers }
-          : parsed.selectedOptionId
-            ? { 'q-0': parsed.selectedOptionId }
-            : {};
-        const stats = computeQuizStats(lesson, migratedAnswers);
-        map[lesson.id] = {
-          completedStepIds: parsed.completedStepIds ?? [],
-          selectedAnswers: migratedAnswers,
-          quizScore: typeof parsed.quizScore === 'number' ? parsed.quizScore : stats.quizScore,
-          quizTotal: typeof parsed.quizTotal === 'number' ? parsed.quizTotal : stats.quizTotal,
-          lessonCompleted: Boolean(parsed.lessonCompleted),
-        };
-      }
-    } catch {
-      // Ignore storage errors
-    }
-  }
-  return map;
-}
-
-function readLastLessonId(): string | null {
-  try {
-    return localStorage.getItem(LAST_LESSON_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
 
 function isLessonQuizSolved(lesson: Lesson, selectedAnswers: Record<string, string>): boolean {
   const questionList =
@@ -197,6 +163,11 @@ function isTranslateAdminRoute(): boolean {
   return window.location.pathname.replace(/\/+$/, '') === '/translate-admin';
 }
 
+function isDebugProgressRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname.replace(/\/+$/, '') === '/debug-progress';
+}
+
 function SpeechRouteSync({
   view,
   lessonId,
@@ -214,37 +185,31 @@ function SpeechRouteSync({
 }
 
 export default function App() {
-  const [currentView, setCurrentView] = useState<
-    | 'lessons'
-    | 'lesson'
-    | 'glossary'
-    | 'sandbox'
-    | 'stuck'
-    | 'cheat-sheet'
-    | 'feedback'
-    | 'translate-admin'
-    | 'finished'
-  >(() =>
-    isTranslateAdminRoute()
-      ? 'translate-admin'
-      : isFeedbackRoute()
-        ? 'feedback'
-        : 'lessons'
+  const [currentView, setCurrentView] = useState<AppView>(() =>
+    isDebugProgressRoute()
+      ? 'debug-progress'
+      : isTranslateAdminRoute()
+        ? 'translate-admin'
+        : isFeedbackRoute()
+          ? 'feedback'
+          : 'lessons'
   );
+  const [authInitialMode, setAuthInitialMode] = useState<'signin' | 'signup'>('signin');
   const [focusedGlossaryKey, setFocusedGlossaryKey] = useState<string | null>(null);
   const [sandboxChallengeId, setSandboxChallengeId] = useState<string | null>(null);
   const [activeLessonIndex, setActiveLessonIndex] = useState(0);
   const currentLesson = lessons[activeLessonIndex];
 
-  const [progressByLessonId, setProgressByLessonId] = useState<Record<string, SavedProgress>>(() =>
-    readAllLessonProgress()
+  const [initialLoaded] = useState(() => loadAllLessonProgress(lessons));
+  const [progressByLessonId, setProgressByLessonId] = useState<Record<string, SavedLessonProgress>>(
+    () => initialLoaded.progressByLessonId
   );
-  const [lastLessonId, setLastLessonId] = useState<string | null>(() => readLastLessonId());
+  const [lastLessonId, setLastLessonId] = useState<string | null>(() => initialLoaded.lastLessonId);
+  const [storageBlocked, setStorageBlocked] = useState<boolean>(() => isStorageBlocked());
   const [streakState, setStreakState] = useState<StreakState>(() => getStreakState());
   const [spacedReviewMap, setSpacedReviewMap] = useState<SpacedReviewMap>(() => {
-    const initialProgress = readAllLessonProgress();
     const initialCompleted = lessons
-      .filter((l) => initialProgress[l.id]?.lessonCompleted)
+      .filter((l) => !l.comingSoon && initialLoaded.progressByLessonId[l.id]?.lessonCompleted)
       .map((l) => l.id);
     return syncCompletedLessonsReview(initialCompleted);
   });
@@ -254,7 +219,237 @@ export default function App() {
   );
   const [language, setLanguage] = useState<SupportedLanguage>(() => getSavedLanguage());
 
-  const currentProgress = progressByLessonId[currentLesson.id] ?? EMPTY_PROGRESS;
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudSyncReadyUid, setCloudSyncReadyUid] = useState<string | null>(null);
+  const [syncMergedNotice, setSyncMergedNotice] = useState(false);
+  const [feedbackVersion, setFeedbackVersion] = useState(0);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [fatalSyncError, setFatalSyncError] = useState<Error | null>(null);
+
+  const latestLocalRef = useRef({
+    progressByLessonId,
+    lastLessonId,
+    language,
+    settings,
+  });
+  latestLocalRef.current = {
+    progressByLessonId,
+    lastLessonId,
+    language,
+    settings,
+  };
+
+  const lastAppliedSignatureRef = useRef<string | null>(null);
+  const lastWrittenSignatureRef = useRef<string | null>(null);
+
+  if (fatalSyncError) {
+    throw fatalSyncError;
+  }
+
+  useEffect(() => {
+    const writable = probeStorageWritable();
+    setStorageBlocked(!writable);
+    return subscribeStorageBlocked((blocked) => {
+      setStorageBlocked(blocked);
+    });
+  }, []);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    const handleFeedbackUpdated = () => setFeedbackVersion((v) => v + 1);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener(FEEDBACK_UPDATED_EVENT, handleFeedbackUpdated);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener(FEEDBACK_UPDATED_EVENT, handleFeedbackUpdated);
+    };
+  }, []);
+
+  const applyCloudDocumentToState = useCallback((docData: UserCloudDocument) => {
+    const sig = getCloudDocumentSignature(docData);
+    lastAppliedSignatureRef.current = sig;
+    lastWrittenSignatureRef.current = sig;
+    persistCloudDocumentLocally(docData, lessons);
+    setProgressByLessonId(docData.lessonProgress);
+    setLastLessonId(docData.lastLessonId);
+    setStreakState(computeStreakState(docData.streakDates));
+    setSpacedReviewMap(docData.reviewSchedule);
+    setLanguage(docData.language);
+    setSettings({ theme: docData.theme, textSize: docData.textSize });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribeSnapshot: (() => void) | null = null;
+
+    const unsubscribeAuth = onAuthStateChanged(auth, async (nextUser) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+
+      if (!nextUser) {
+        if (!cancelled) {
+          setUser(null);
+          setAuthReady(true);
+          setCloudSyncReadyUid(null);
+          lastAppliedSignatureRef.current = null;
+          lastWrittenSignatureRef.current = null;
+        }
+        return;
+      }
+
+      if (!cancelled) {
+        setUser(nextUser);
+        setAuthReady(true);
+      }
+
+      const prevSyncedUid = getLastSyncedUid();
+      const isFirstSignInOnDevice = prevSyncedUid !== nextUser.uid;
+      const snapshotInput = latestLocalRef.current;
+      const localDoc = readCurrentLocalStorageSnapshot(
+        lessons,
+        nextUser,
+        snapshotInput.progressByLessonId,
+        snapshotInput.lastLessonId,
+        snapshotInput.language,
+        snapshotInput.settings
+      );
+      const localHadGuestProgress = hasGuestProgressToMerge(localDoc);
+
+      try {
+        const remoteDoc = await fetchUserCloudDocument(nextUser.uid, lessons, nextUser);
+        if (cancelled) return;
+
+        const emptyRemote = buildUserCloudDocument(lessons, nextUser, {
+          progressByLessonId: {},
+          lastLessonId: null,
+          streakDates: [],
+          reviewSchedule: {},
+          feedback: {},
+          language: 'en',
+          settings: { theme: 'system', textSize: 'normal' },
+        });
+
+        const mergedDoc = mergeCloudDocuments(
+          localDoc,
+          remoteDoc ?? emptyRemote,
+          lessons,
+          nextUser,
+          !isFirstSignInOnDevice
+        );
+
+        applyCloudDocumentToState(mergedDoc);
+        setLastSyncedUid(nextUser.uid);
+
+        const remoteSig = remoteDoc ? getCloudDocumentSignature(remoteDoc) : null;
+        const mergedSig = getCloudDocumentSignature(mergedDoc);
+        if (!remoteDoc || remoteSig !== mergedSig) {
+          await writeUserCloudDocument(mergedDoc);
+        }
+
+        if (isFirstSignInOnDevice && localHadGuestProgress) {
+          setSyncMergedNotice(true);
+        }
+      } catch (err) {
+        if (!isOfflineOrUnavailableError(err) && !cancelled) {
+          setFatalSyncError(
+            err instanceof Error ? err : new Error('Could not load your saved account data.')
+          );
+          return;
+        }
+      }
+
+      if (cancelled) return;
+      setCloudSyncReadyUid(nextUser.uid);
+
+      const userDocRef = doc(db, 'users', nextUser.uid);
+      unsubscribeSnapshot = onSnapshot(
+        userDocRef,
+        (snap) => {
+          if (cancelled || !snap.exists()) return;
+          const normalized = normalizeRemoteCloudDocument(
+            snap.data() as Record<string, unknown>,
+            lessons,
+            nextUser
+          );
+          const incomingSig = getCloudDocumentSignature(normalized);
+          if (
+            incomingSig === lastAppliedSignatureRef.current ||
+            incomingSig === lastWrittenSignatureRef.current
+          ) {
+            return;
+          }
+          applyCloudDocumentToState(normalized);
+        },
+        (error) => {
+          if (cancelled || isOfflineOrUnavailableError(error)) {
+            return;
+          }
+          try {
+            handleFirestoreError(error, OperationType.GET, `users/${nextUser.uid}`);
+          } catch (wrapped) {
+            setFatalSyncError(
+              wrapped instanceof Error ? wrapped : new Error('Could not sync cloud progress.')
+            );
+          }
+        }
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+      unsubscribeAuth();
+    };
+  }, [applyCloudDocumentToState]);
+
+  useEffect(() => {
+    if (!user || cloudSyncReadyUid !== user.uid) return;
+
+    const nextDoc = readCurrentLocalStorageSnapshot(
+      lessons,
+      user,
+      progressByLessonId,
+      lastLessonId,
+      language,
+      settings
+    );
+    const nextSig = getCloudDocumentSignature(nextDoc);
+
+    if (
+      nextSig === lastAppliedSignatureRef.current ||
+      nextSig === lastWrittenSignatureRef.current
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastWrittenSignatureRef.current = nextSig;
+      lastAppliedSignatureRef.current = nextSig;
+      void writeUserCloudDocument(nextDoc);
+    }, 450);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    user,
+    cloudSyncReadyUid,
+    progressByLessonId,
+    lastLessonId,
+    streakState,
+    spacedReviewMap,
+    language,
+    settings,
+    feedbackVersion,
+  ]);
+
+  const currentProgress = progressByLessonId[currentLesson.id] ?? EMPTY_LESSON_PROGRESS;
   const { completedStepIds, selectedAnswers, lessonCompleted } = currentProgress;
 
   const [activeProgressStepId, setActiveProgressStepId] = useState<string>(
@@ -292,12 +487,12 @@ export default function App() {
     () =>
       roadmapLevels.length > 0 &&
       roadmapLevels.every((level) => {
-        const levelLessons = lessons.filter((l) => l.levelId === level.id);
+        const existingLevelLessons = lessons.filter(
+          (l) => l.levelId === level.id && !l.comingSoon
+        );
         return (
-          levelLessons.length > 0 &&
-          levelLessons.every(
-            (l) => !l.comingSoon && Boolean(progressByLessonId[l.id]?.lessonCompleted)
-          )
+          existingLevelLessons.length > 0 &&
+          existingLevelLessons.every((l) => Boolean(progressByLessonId[l.id]?.lessonCompleted))
         );
       }),
     [progressByLessonId]
@@ -308,13 +503,18 @@ export default function App() {
     [completedLessonIds, spacedReviewMap]
   );
 
-  const firstUnfinishedIndex = useMemo(
-    () =>
-      lessons.findIndex(
-        (lesson) => !lesson.comingSoon && !progressByLessonId[lesson.id]?.lessonCompleted
-      ),
-    [progressByLessonId]
-  );
+  const firstUnfinishedIndex = useMemo(() => {
+    const unskippedIdx = lessons.findIndex(
+      (lesson) =>
+        !lesson.comingSoon &&
+        !progressByLessonId[lesson.id]?.lessonCompleted &&
+        !progressByLessonId[lesson.id]?.skipped
+    );
+    if (unskippedIdx !== -1) return unskippedIdx;
+    return lessons.findIndex(
+      (lesson) => !lesson.comingSoon && !progressByLessonId[lesson.id]?.lessonCompleted
+    );
+  }, [progressByLessonId]);
 
   const lastPlayableIndex = useMemo(() => {
     for (let i = lessons.length - 1; i >= 0; i--) {
@@ -341,7 +541,7 @@ export default function App() {
       if (isLessonUnlocked(lesson, idx, lessons, progressByLessonId, levelUnlockMap)) {
         unlocked.add(lesson.id);
       } else {
-        reasons[lesson.id] = getLessonLockReason(lesson, lessonNum, levelUnlockMap);
+        reasons[lesson.id] = getLessonLockReason(lesson, lessonNum, levelUnlockMap, lessons);
       }
     });
 
@@ -358,6 +558,7 @@ export default function App() {
       return Boolean(
         p &&
           (p.lessonCompleted ||
+            p.skipped ||
             p.completedStepIds.length > 0 ||
             Object.keys(p.selectedAnswers).length > 0)
       );
@@ -392,27 +593,20 @@ export default function App() {
 
   const persistLastLessonId = useCallback((lessonId: string) => {
     setLastLessonId(lessonId);
-    try {
-      localStorage.setItem(LAST_LESSON_STORAGE_KEY, lessonId);
-    } catch {
-      // Ignore storage write errors
-    }
+    saveLastLessonId(lessonId);
   }, []);
 
   const updateLessonProgress = useCallback(
-    (lessonId: string, updater: (prev: SavedProgress) => SavedProgress) => {
+    (lessonId: string, updater: (prev: SavedLessonProgress) => SavedLessonProgress) => {
       setProgressByLessonId((prevMap) => {
-        const prevEntry = prevMap[lessonId] ?? EMPTY_PROGRESS;
+        const prevEntry = prevMap[lessonId] ?? EMPTY_LESSON_PROGRESS;
         const nextEntry = updater(prevEntry);
-        try {
-          localStorage.setItem(`${STORAGE_KEY}:${lessonId}`, JSON.stringify(nextEntry));
-        } catch {
-          // Ignore storage write errors
-        }
-        return {
+        const nextMap = {
           ...prevMap,
           [lessonId]: nextEntry,
         };
+        saveAllLessonProgress(nextMap, lessons);
+        return nextMap;
       });
     },
     []
@@ -531,13 +725,17 @@ export default function App() {
 
   useEffect(() => {
     const handlePopState = () => {
-      if (isTranslateAdminRoute()) {
+      if (isDebugProgressRoute()) {
+        setCurrentView('debug-progress');
+      } else if (isTranslateAdminRoute()) {
         setCurrentView('translate-admin');
       } else if (isFeedbackRoute()) {
         setCurrentView('feedback');
       } else {
         setCurrentView((prev) =>
-          prev === 'feedback' || prev === 'translate-admin' ? 'lessons' : prev
+          prev === 'feedback' || prev === 'translate-admin' || prev === 'debug-progress'
+            ? 'lessons'
+            : prev
         );
       }
     };
@@ -614,6 +812,65 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [ensureRootPath]);
 
+  const handleOpenAuth = useCallback(
+    (mode: 'signin' | 'signup' = 'signin') => {
+      ensureRootPath();
+      setAuthInitialMode(mode);
+      setCurrentView('auth');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [ensureRootPath]
+  );
+
+  const handleOpenAccount = useCallback(() => {
+    ensureRootPath();
+    setCurrentView('account');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [ensureRootPath]);
+
+  const resetLocalStateAfterSignOut = useCallback(() => {
+    clearLocalUserSessionData();
+    lastAppliedSignatureRef.current = null;
+    lastWrittenSignatureRef.current = null;
+    setCloudSyncReadyUid(null);
+    setSyncMergedNotice(false);
+    setProgressByLessonId({});
+    setLastLessonId(null);
+    setStreakState({ streakDays: 0, practicedToday: false, totalActiveDays: 0 });
+    setSpacedReviewMap({});
+  }, []);
+
+  const handleSignOut = useCallback(async () => {
+    if (user && cloudSyncReadyUid === user.uid) {
+      const latestDoc = readCurrentLocalStorageSnapshot(
+        lessons,
+        user,
+        latestLocalRef.current.progressByLessonId,
+        latestLocalRef.current.lastLessonId,
+        latestLocalRef.current.language,
+        latestLocalRef.current.settings
+      );
+      const latestSig = getCloudDocumentSignature(latestDoc);
+      if (latestSig !== lastWrittenSignatureRef.current) {
+        lastWrittenSignatureRef.current = latestSig;
+        await writeUserCloudDocument(latestDoc);
+      }
+    }
+    await signOut(auth);
+    resetLocalStateAfterSignOut();
+    ensureRootPath();
+    setCurrentView('lessons');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [user, cloudSyncReadyUid, resetLocalStateAfterSignOut, ensureRootPath]);
+
+  const handleAccountDeleted = useCallback(() => {
+    resetLocalStateAfterSignOut();
+    setUser(null);
+    ensureRootPath();
+    setCurrentView('lessons');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [resetLocalStateAfterSignOut, ensureRootPath]);
+
   const handleStartLearning = () => {
     if (
       currentView === 'lessons' ||
@@ -623,7 +880,10 @@ export default function App() {
       currentView === 'cheat-sheet' ||
       currentView === 'feedback' ||
       currentView === 'translate-admin' ||
-      currentView === 'finished'
+      currentView === 'debug-progress' ||
+      currentView === 'finished' ||
+      currentView === 'auth' ||
+      currentView === 'account'
     ) {
       openLessonAtIndex(continueLessonIndex);
     } else {
@@ -695,17 +955,18 @@ export default function App() {
       quizScore: stats.quizScore,
       quizTotal: stats.quizTotal,
       lessonCompleted: true,
+      skipped: false,
     }));
     const wouldCompleteAllLevels =
       roadmapLevels.length > 0 &&
       roadmapLevels.every((level) => {
-        const levelLessons = lessons.filter((l) => l.levelId === level.id);
+        const existingLevelLessons = lessons.filter(
+          (l) => l.levelId === level.id && !l.comingSoon
+        );
         return (
-          levelLessons.length > 0 &&
-          levelLessons.every(
-            (l) =>
-              !l.comingSoon &&
-              (l.id === currentLesson.id || Boolean(progressByLessonId[l.id]?.lessonCompleted))
+          existingLevelLessons.length > 0 &&
+          existingLevelLessons.every(
+            (l) => l.id === currentLesson.id || Boolean(progressByLessonId[l.id]?.lessonCompleted)
           )
         );
       });
@@ -721,6 +982,26 @@ export default function App() {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
+
+  const handleSkipLevel = useCallback((levelId: string) => {
+    const levelLessons = lessons.filter((l) => l.levelId === levelId && !l.comingSoon);
+    if (levelLessons.length === 0) return;
+
+    setProgressByLessonId((prevMap) => {
+      const nextMap: Record<string, SavedLessonProgress> = { ...prevMap };
+      for (const lesson of levelLessons) {
+        const existing = nextMap[lesson.id] ?? EMPTY_LESSON_PROGRESS;
+        if (!existing.lessonCompleted) {
+          nextMap[lesson.id] = {
+            ...existing,
+            skipped: true,
+          };
+        }
+      }
+      saveAllLessonProgress(nextMap, lessons);
+      return nextMap;
+    });
+  }, []);
 
   const handleCompleteSpacedReview = useCallback((lessonId: string, allCorrect: boolean) => {
     const { map } = recordReviewOutcome(lessonId, allCorrect);
@@ -768,15 +1049,23 @@ export default function App() {
   );
 
   const handleResetProgress = () => {
-    updateLessonProgress(currentLesson.id, () => EMPTY_PROGRESS);
+    updateLessonProgress(currentLesson.id, () => EMPTY_LESSON_PROGRESS);
     setSpacedReviewMap(removeLessonReviewSchedule(currentLesson.id));
     setActiveProgressStepId(currentLesson.progressSteps[0]?.id ?? 'story');
-    try {
-      localStorage.removeItem(`${STORAGE_KEY}:${currentLesson.id}`);
-    } catch {
-      // Ignore storage errors
-    }
+    safeLocalStorageRemove(`${LEGACY_PROGRESS_PREFIX}${currentLesson.id}`);
   };
+
+  const currentCloudSnapshot = useMemo(() => {
+    if (!user) return null;
+    return readCurrentLocalStorageSnapshot(
+      lessons,
+      user,
+      progressByLessonId,
+      lastLessonId,
+      language,
+      settings
+    );
+  }, [user, progressByLessonId, lastLessonId, language, settings, streakState, spacedReviewMap, feedbackVersion]);
 
   const quizSolved = isLessonQuizSolved(currentLesson, selectedAnswers);
   const currentLessonTitle =
@@ -794,9 +1083,15 @@ export default function App() {
                 ? 'Learner Feedback'
                 : currentView === 'translate-admin'
                   ? 'Translation Admin'
-                  : currentView === 'finished'
-                    ? 'You finished GitStart'
-                    : `Lesson ${String(activeLessonIndex + 1).padStart(2, '0')}: ${currentLesson.cardTitle}`;
+                  : currentView === 'debug-progress'
+                    ? 'Progress Debug Report'
+                    : currentView === 'finished'
+                      ? 'You finished GitStart'
+                      : currentView === 'auth'
+                        ? 'Sign in or create account'
+                        : currentView === 'account'
+                          ? 'Your Account'
+                          : `Lesson ${String(activeLessonIndex + 1).padStart(2, '0')}: ${currentLesson.cardTitle}`;
 
   return (
     <SpeechProvider language={language}>
@@ -805,7 +1100,7 @@ export default function App() {
         currentLessonTitle={currentLessonTitle}
         onOpenGlossary={handleOpenGlossary}
       >
-        <div id="top" className="min-h-screen flex flex-col bg-surface text-on-surface">
+        <div id="top" className="min-h-screen flex flex-col bg-surface text-on-surface overflow-x-clip">
         <TopBar
           currentView={currentView}
           lessons={lessons}
@@ -828,6 +1123,11 @@ export default function App() {
           quizSolved={quizSolved}
           lessonCompleted={lessonCompleted}
           onResetProgress={handleResetProgress}
+          user={user}
+          authReady={authReady}
+          onOpenAuth={handleOpenAuth}
+          onOpenAccount={handleOpenAccount}
+          onSignOut={handleSignOut}
         />
 
         {currentView === 'lesson' && (
@@ -842,7 +1142,92 @@ export default function App() {
 
         <main className="w-full flex-1 pt-16 bg-surface">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-12 py-6 sm:py-8">
-            {currentView === 'lessons' ? (
+            {storageBlocked && !user && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-4 rounded-xl border border-outline-variant/55 bg-surface-container-low/85 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-on-surface leading-relaxed shadow-[0_2px_10px_-2px_rgba(28,25,23,0.04)]"
+              >
+                <div className="flex items-start gap-3">
+                  <Info className="w-4 h-4 text-primary shrink-0 mt-0.5" />
+                  <p>
+                    Your browser is not saving your progress. Open this site in Chrome or Safari, or
+                    sign in to save it.
+                  </p>
+                </div>
+                {currentView !== 'auth' && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenAuth('signin')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary-container text-on-primary text-xs font-medium hover:bg-primary transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Sign in</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {authReady && !user && currentView !== 'auth' && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-6 rounded-xl border border-outline-variant/45 bg-surface-container-lowest px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-on-surface leading-relaxed shadow-[0_2px_10px_-2px_rgba(28,25,23,0.04)]"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Info className="w-4 h-4 text-primary shrink-0" />
+                  <p>Sign in to save your progress on every device.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleOpenAuth('signin')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-primary/35 bg-primary-fixed/25 text-primary text-xs font-medium hover:bg-primary-fixed/45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Sign in</span>
+                </button>
+              </div>
+            )}
+
+            {syncMergedNotice && user && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-6 rounded-xl border border-secondary/40 bg-secondary-container/35 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-on-secondary-container leading-relaxed"
+              >
+                <div className="flex items-center gap-2.5">
+                  <CheckCircle2 className="w-4 h-4 text-secondary shrink-0" />
+                  <p>We saved your progress to your account.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSyncMergedNotice(false)}
+                  aria-label="Dismiss message"
+                  className="p-1 rounded-md hover:bg-secondary/15 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {currentView === 'auth' ? (
+              <AuthPage
+                initialMode={authInitialMode}
+                onSuccess={handleOpenLessonsPage}
+                onBackToLessons={handleOpenLessonsPage}
+              />
+            ) : currentView === 'account' && user && currentCloudSnapshot ? (
+              <AccountPage
+                user={user}
+                cloudSnapshot={currentCloudSnapshot}
+                totalAvailableLessons={playableLessons.length}
+                streakState={streakState}
+                isOnline={isOnline}
+                onSignOut={handleSignOut}
+                onAccountDeleted={handleAccountDeleted}
+                onBackToLessons={handleOpenLessonsPage}
+              />
+            ) : currentView === 'lessons' ? (
               <LessonsPage
                 levels={roadmapLevels}
                 lessons={lessons}
@@ -855,6 +1240,7 @@ export default function App() {
                 onSnoozeReview={handleSnoozeSpacedReview}
                 onRevisitSection={(idx, targetId) => openLessonAtIndex(idx, targetId)}
                 onSelectLesson={(idx) => openLessonAtIndex(idx)}
+                onSkipLevel={handleSkipLevel}
                 onOpenSandbox={() => handleOpenSandbox()}
                 onOpenFinishScreen={handleOpenFinishScreen}
               />
@@ -896,6 +1282,16 @@ export default function App() {
             ) : currentView === 'translate-admin' ? (
               <TranslateAdminPage
                 lessons={lessons}
+                onBackToApp={handleOpenLessonsPage}
+              />
+            ) : currentView === 'debug-progress' ? (
+              <DebugProgressPage
+                levels={roadmapLevels}
+                lessons={lessons}
+                progressByLessonId={progressByLessonId}
+                storageBlocked={storageBlocked}
+                migratedIds={initialLoaded.migratedIds}
+                ignoredIds={initialLoaded.ignoredIds}
                 onBackToApp={handleOpenLessonsPage}
               />
             ) : currentView === 'finished' ? (

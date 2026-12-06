@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { SpeechRate, SpeechUnit } from '../utils/speech';
+import { safeLocalStorageGet, safeLocalStorageSet } from '../utils/safeStorage';
 
 export type SpeechStatus = 'idle' | 'playing' | 'paused';
 
@@ -16,7 +17,7 @@ const SPEECH_RATE_STORAGE_KEY = 'gitstart-speech-rate-v1';
 
 function readSavedRate(): SpeechRate {
   try {
-    const raw = localStorage.getItem(SPEECH_RATE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(SPEECH_RATE_STORAGE_KEY);
     if (raw === '0.75') return 0.75;
     if (raw === '1.25') return 1.25;
   } catch {
@@ -26,11 +27,7 @@ function readSavedRate(): SpeechRate {
 }
 
 function saveSpeechRate(rate: SpeechRate) {
-  try {
-    localStorage.setItem(SPEECH_RATE_STORAGE_KEY, String(rate));
-  } catch {
-    // Ignore storage write errors
-  }
+  safeLocalStorageSet(SPEECH_RATE_STORAGE_KEY, String(rate), { trackFailure: false });
 }
 
 interface SpeechContextValue {

@@ -1,3 +1,9 @@
+import {
+  safeLocalStorageGet,
+  safeLocalStorageRemove,
+  safeLocalStorageSet,
+} from './safeStorage';
+
 export interface FeedbackNote {
   id: string;
   text: string;
@@ -18,7 +24,7 @@ export interface SectionFeedbackRecord {
 
 export type FeedbackStore = Record<string, SectionFeedbackRecord>;
 
-const FEEDBACK_STORAGE_KEY = 'gitstart-section-feedback-v1';
+export const FEEDBACK_STORAGE_KEY = 'gitstart-section-feedback-v1';
 export const FEEDBACK_UPDATED_EVENT = 'gitstart-feedback-updated';
 
 export function makeSectionFeedbackKey(lessonId: string, sectionId: string): string {
@@ -27,7 +33,7 @@ export function makeSectionFeedbackKey(lessonId: string, sectionId: string): str
 
 export function getFeedbackStore(): FeedbackStore {
   try {
-    const raw = localStorage.getItem(FEEDBACK_STORAGE_KEY);
+    const raw = safeLocalStorageGet(FEEDBACK_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, Partial<SectionFeedbackRecord>>;
     if (!parsed || typeof parsed !== 'object') return {};
@@ -58,13 +64,17 @@ export function getFeedbackStore(): FeedbackStore {
   }
 }
 
-function writeFeedbackStore(store: FeedbackStore) {
+export function saveFeedbackStore(store: FeedbackStore) {
   try {
-    localStorage.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify(store));
+    safeLocalStorageSet(FEEDBACK_STORAGE_KEY, JSON.stringify(store), { trackFailure: false });
     window.dispatchEvent(new CustomEvent(FEEDBACK_UPDATED_EVENT));
   } catch {
     // Ignore storage write errors
   }
+}
+
+function writeFeedbackStore(store: FeedbackStore) {
+  saveFeedbackStore(store);
 }
 
 export function getSectionFeedback(
@@ -171,7 +181,7 @@ export function saveConfusingNote(params: {
 
 export function clearAllFeedback() {
   try {
-    localStorage.removeItem(FEEDBACK_STORAGE_KEY);
+    safeLocalStorageRemove(FEEDBACK_STORAGE_KEY);
     window.dispatchEvent(new CustomEvent(FEEDBACK_UPDATED_EVENT));
   } catch {
     // Ignore storage removal errors

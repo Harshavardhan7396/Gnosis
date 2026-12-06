@@ -1,4 +1,6 @@
-const STREAK_STORAGE_KEY = 'gitstart-streak-v1';
+import { safeLocalStorageGet, safeLocalStorageSet } from './safeStorage';
+
+export const STREAK_STORAGE_KEY = 'gitstart-streak-v1';
 
 export interface StreakState {
   streakDays: number;
@@ -20,19 +22,29 @@ function getPreviousDateKey(dateKey: string): string {
   return getLocalDateKey(dt);
 }
 
-function readStoredDates(): string[] {
+export function normalizeStreakDates(rawDates: unknown): string[] {
+  if (!Array.isArray(rawDates)) return [];
+  const valid = rawDates.filter(
+    (item): item is string => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)
+  );
+  return Array.from(new Set(valid)).sort();
+}
+
+export function getStoredStreakDates(): string[] {
   try {
-    const raw = localStorage.getItem(STREAK_STORAGE_KEY);
+    const raw = safeLocalStorageGet(STREAK_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const valid = parsed.filter(
-      (item): item is string => typeof item === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item)
-    );
-    return Array.from(new Set(valid)).sort();
+    return normalizeStreakDates(parsed);
   } catch {
     return [];
   }
+}
+
+export function saveStoredStreakDates(dates: string[]): StreakState {
+  const clean = normalizeStreakDates(dates);
+  safeLocalStorageSet(STREAK_STORAGE_KEY, JSON.stringify(clean), { trackFailure: false });
+  return computeStreakState(clean);
 }
 
 export function computeStreakState(dates: string[]): StreakState {
@@ -62,19 +74,15 @@ export function computeStreakState(dates: string[]): StreakState {
 }
 
 export function getStreakState(): StreakState {
-  return computeStreakState(readStoredDates());
+  return computeStreakState(getStoredStreakDates());
 }
 
 export function recordActivityToday(): StreakState {
   const todayKey = getLocalDateKey();
-  const existing = readStoredDates();
+  const existing = getStoredStreakDates();
   if (!existing.includes(todayKey)) {
     const updated = [...existing, todayKey].sort();
-    try {
-      localStorage.setItem(STREAK_STORAGE_KEY, JSON.stringify(updated));
-    } catch {
-      // Ignore storage write errors
-    }
+    safeLocalStorageSet(STREAK_STORAGE_KEY, JSON.stringify(updated));
     return computeStreakState(updated);
   }
   return computeStreakState(existing);

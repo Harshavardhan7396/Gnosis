@@ -1,3 +1,5 @@
+import { safeLocalStorageGet, safeLocalStorageSet } from './safeStorage';
+
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 export type TextSize = 'normal' | 'large' | 'extra-large';
@@ -9,14 +11,14 @@ export interface AppSettings {
 
 const SETTINGS_STORAGE_KEY = 'gitstart-settings-v1';
 
-const DEFAULT_SETTINGS: AppSettings = {
+export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   textSize: 'normal',
 };
 
 export function getSavedSettings(): AppSettings {
   try {
-    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    const raw = safeLocalStorageGet(SETTINGS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
     const theme: ThemePreference =
@@ -36,11 +38,7 @@ export function getSavedSettings(): AppSettings {
 }
 
 export function saveSettings(settings: AppSettings) {
-  try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
-  } catch {
-    // Ignore storage write errors
-  }
+  safeLocalStorageSet(SETTINGS_STORAGE_KEY, JSON.stringify(settings), { trackFailure: false });
 }
 
 export function resolveTheme(preference: ThemePreference): ResolvedTheme {

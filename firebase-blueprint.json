@@ -1,0 +1,87 @@
+{
+  "entities": {
+    "UserProgressProfile": {
+      "title": "UserProgressProfile",
+      "description": "Learner account profile, lesson progress, quiz scores, streak, spaced review schedule, feedback, and preferences stored under users/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the learner."
+        },
+        "email": {
+          "type": "string",
+          "description": "Learner email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Learner display name."
+        },
+        "completedLessonIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Stable IDs of completed lessons."
+        },
+        "skippedLessonIds": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Stable IDs of skipped lessons."
+        },
+        "lessonProgress": {
+          "type": "object",
+          "description": "Map of stable lessonId to step progress, selected quiz answers, scores, and completion/skipped state."
+        },
+        "quizScores": {
+          "type": "object",
+          "description": "Map of stable lessonId to { score, total } quiz score summary."
+        },
+        "lastLessonId": {
+          "type": "string",
+          "description": "Last opened stable lesson ID."
+        },
+        "streakDates": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Sorted YYYY-MM-DD dates of learning activity."
+        },
+        "reviewSchedule": {
+          "type": "object",
+          "description": "Spaced repetition review schedule keyed by stable lessonId."
+        },
+        "feedback": {
+          "type": "object",
+          "description": "Learner section feedback votes and notes keyed by lessonId::sectionId."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["en", "te", "hi", "ta"],
+          "description": "Preferred lesson language."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["system", "light", "dark"],
+          "description": "Preferred color theme."
+        },
+        "textSize": {
+          "type": "string",
+          "enum": ["normal", "large", "extra-large"],
+          "description": "Preferred reading text size."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of last progress update."
+        }
+      },
+      "required": ["uid", "completedLessonIds", "skippedLessonIds", "lessonProgress", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProgressProfile"
+      },
+      "description": "Private learner progress, preferences, review schedule, and feedback scoped strictly to users/{uid}."
+    }
+  }
+}

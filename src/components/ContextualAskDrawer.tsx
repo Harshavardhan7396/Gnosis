@@ -3,6 +3,7 @@ import { X, Send, Loader2, AlertCircle, BookOpen } from 'lucide-react';
 import { useAskContext } from '../context/AskContext';
 import { findInstantTermMatch, normalizeQuestionKey } from '../data/instantAnswers';
 import type { AskSectionContext } from '../types/lesson';
+import { safeLocalStorageGet, safeLocalStorageSet } from '../utils/safeStorage';
 
 interface ChatMessage {
   id: string;
@@ -52,7 +53,7 @@ function readCachedReply(key: string): string | null {
   if (mem) return mem;
 
   try {
-    const raw = localStorage.getItem(CONTEXT_CACHE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(CONTEXT_CACHE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, string>;
     const hit = parsed[key];
@@ -69,14 +70,14 @@ function readCachedReply(key: string): string | null {
 function writeCachedReply(key: string, text: string) {
   clientContextCache.set(key, text);
   try {
-    const raw = localStorage.getItem(CONTEXT_CACHE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(CONTEXT_CACHE_STORAGE_KEY);
     const existing = raw ? (JSON.parse(raw) as Record<string, string>) : {};
     const keys = Object.keys(existing);
     if (keys.length >= MAX_CLIENT_CACHE && !existing[key]) {
       delete existing[keys[0]];
     }
     existing[key] = text;
-    localStorage.setItem(CONTEXT_CACHE_STORAGE_KEY, JSON.stringify(existing));
+    safeLocalStorageSet(CONTEXT_CACHE_STORAGE_KEY, JSON.stringify(existing), { trackFailure: false });
   } catch {
     // Ignore storage write errors
   }

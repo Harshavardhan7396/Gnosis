@@ -1,4 +1,5 @@
 import type { CodeSegment, Lesson, QuizData } from '../types/lesson';
+import { safeLocalStorageGet, safeLocalStorageSet } from './safeStorage';
 import preTeRaw from '../../translations/te.json';
 import preHiRaw from '../../translations/hi.json';
 import preTaRaw from '../../translations/ta.json';
@@ -118,7 +119,7 @@ export function getLanguageLabel(lang: SupportedLanguage): string {
 
 export function getSavedLanguage(): SupportedLanguage {
   try {
-    const raw = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    const raw = safeLocalStorageGet(LANGUAGE_STORAGE_KEY);
     if (raw === 'te' || raw === 'hi' || raw === 'ta' || raw === 'en') {
       return raw;
     }
@@ -129,11 +130,7 @@ export function getSavedLanguage(): SupportedLanguage {
 }
 
 export function saveLanguage(lang: SupportedLanguage) {
-  try {
-    localStorage.setItem(LANGUAGE_STORAGE_KEY, lang);
-  } catch {
-    // Ignore storage write errors
-  }
+  safeLocalStorageSet(LANGUAGE_STORAGE_KEY, lang, { trackFailure: false });
 }
 
 function serializeCodeSegments(segments: CodeSegment[]): string {
@@ -664,7 +661,7 @@ export function getCachedSectionTranslation(
 ): Record<string, string> | null {
   const storageKey = `${SECTION_CACHE_PREFIX}:${language}:${fullSectionId}`;
   try {
-    const raw = localStorage.getItem(storageKey);
+    const raw = safeLocalStorageGet(storageKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredSectionPayload;
     if (parsed.version !== expectedVersion || !parsed.translations) {
@@ -685,7 +682,7 @@ export function saveCachedSectionTranslation(
   const storageKey = `${SECTION_CACHE_PREFIX}:${language}:${fullSectionId}`;
   try {
     const payload: StoredSectionPayload = { version, translations };
-    localStorage.setItem(storageKey, JSON.stringify(payload));
+    safeLocalStorageSet(storageKey, JSON.stringify(payload), { trackFailure: false });
   } catch {
     // Ignore storage quota errors
   }

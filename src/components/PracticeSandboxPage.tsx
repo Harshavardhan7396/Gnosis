@@ -7,6 +7,11 @@ import {
   type DragEvent,
 } from 'react';
 import {
+  safeLocalStorageGet,
+  safeLocalStorageRemove,
+  safeLocalStorageSet,
+} from '../utils/safeStorage';
+import {
   ArrowLeft,
   Award,
   Check,
@@ -167,7 +172,7 @@ const VAGUE_COMMIT_WORDS = new Set(['wip', 'test', 'stuff', 'update', 'fix', 'ok
 
 function readSandboxState(): SandboxState {
   try {
-    const raw = localStorage.getItem(SANDBOX_STORAGE_KEY);
+    const raw = safeLocalStorageGet(SANDBOX_STORAGE_KEY);
     if (!raw) return INITIAL_SANDBOX_STATE;
     const parsed = JSON.parse(raw) as Partial<SandboxState>;
     return {
@@ -266,10 +271,11 @@ export function PracticeSandboxPage({
 
   // Persist to localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem(SANDBOX_STORAGE_KEY, JSON.stringify(sandbox));
-    } catch {
-      setStatusNotice('Browser storage is full. Reset the sandbox or use smaller files.');
+    const ok = safeLocalStorageSet(SANDBOX_STORAGE_KEY, JSON.stringify(sandbox), {
+      trackFailure: false,
+    });
+    if (!ok) {
+      setStatusNotice('Browser storage is blocked or full. Sandbox changes may not be saved.');
     }
   }, [sandbox]);
 
@@ -1065,11 +1071,7 @@ export function PracticeSandboxPage({
     setCommitImageWarning(false);
     clearGuidance();
     setStatusNotice('Sandbox reset back to an empty my-first-project repository.');
-    try {
-      localStorage.removeItem(SANDBOX_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    safeLocalStorageRemove(SANDBOX_STORAGE_KEY);
   };
 
   const completedCount = sandbox.completedChallengeIds.length;
